@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audiolibros</title>
+<style>
+  :root{--bg:#0f1115;--card:#1a1e27;--text:#f2f4f8;--muted:#9aa3b2;--accent:#e8b34b;--border:#2a3040}
+  @media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--card:#fff;--text:#161a22;--muted:#5c6575;--accent:#b97f14;--border:#e2e6ee}}
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);padding:20px 16px 140px;max-width:640px;margin-inline:auto}
+  h1{font-size:26px;margin:8px 0 4px} .sub{color:var(--muted);margin:0 0 20px}
+  .upload{display:block;background:var(--accent);color:#161a22;font-weight:700;text-align:center;padding:16px;border-radius:14px;cursor:pointer;font-size:17px}
+  .upload input{display:none}
+  .hint{color:var(--muted);font-size:13px;text-align:center;margin:10px 0 24px}
+  .book{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px;margin-bottom:14px}
+  .book h2{font-size:18px;margin:0 0 2px} .book .meta{color:var(--muted);font-size:13px;margin-bottom:10px}
+  .chapter{display:flex;align-items:center;gap:12px;padding:11px 4px;border-top:1px solid var(--border);cursor:pointer}
+  .chapter .t{flex:1;min-width:0} .chapter .name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .chapter .prog{color:var(--muted);font-size:12px} .chapter.active .name{color:var(--accent);font-weight:700}
+  .bar{height:4px;background:var(--border);border-radius:2px;margin-top:6px} .bar i{display:block;height:100%;background:var(--accent);border-radius:2px}
+  .del{background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer;padding:4px}
+  #player{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--border);padding:12px 16px calc(12px + env(safe-area-inset-bottom));display:none}
+  #player .title{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:8px}
+  #seek{width:100%;accent-color:var(--accent)}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}
+  .row button{background:none;border:1px solid var(--border);color:var(--text);border-radius:999px;padding:9px 14px;font-size:15px;cursor:pointer}
+  #play{background:var(--accent);color:#161a22;border:none;font-weight:800;padding:12px 26px;font-size:17px}
+  .time{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+  select{background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:999px;padding:9px}
+  .empty{color:var(--muted);text-align:center;padding:32px 0}
+</style>
+</head>
+<body>
+<h1>Audiolibros</h1>
+<p class="sub">Sube cualquier audiolibro y escúchalo con tu progreso y velocidad guardados.</p>
+<label class="upload">＋ Subir audiolibro<input id="files" type="file" accept="audio/*" multiple></label>
+<p class="hint">MP3, M4A, OGG, WAV… Varios archivos = capítulos, ordenados por nombre. Todo se guarda solo en este dispositivo.</p>
+<div id="library"></div>
+
+<div id="player">
+  <div class="title" id="pTitle"></div>
+  <input id="seek" type="range" min="0" max="1000" value="0">
+  <div class="row">
+    <span class="time" id="tCur">0:00</span>
+    <button id="back">−15s</button>
+    <button id="play">▶</button>
+    <button id="fwd">+15s</button>
+    <select id="speed"></select>
+    <span class="time" id="tDur">0:00</span>
+  </div>
+</div>
+<audio id="audio" preload="auto"></audio>
+
+<script>
+const $=id=>document.getElementById(id);
+const audio=$('audio');
+let db, books=JSON.parse(localStorage.getItem('books')||'[]');
+let current=null; // {bookId, chapterId}
+const SPEEDS=[0.75,1,1.25,1.5,1.75,2,2.5,3,3.5,4];
+$('speed').innerHTML=SPEEDS.map(s=>`<option value="${s}">${s}×</option>`).join('');
+$('speed').value=localStorage.getItem('speed')||'1';
+audio.playbackRate=parseFloat($('speed').value);
+$('speed').onchange=()=>{audio.playbackRate=parseFloat($('speed').value);localStorage.setItem('speed',$('speed').value)};
+
+function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('audiolibros',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('files');
+  r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error)})}
+const idb={get:k=>new Promise((res,rej)=>{const t=db.transaction('files').objectStore('files').get(k);t.onsuccess=()=>res(t.result);t.onerror=()=>rej(t.error)}),
+  put:(k,v)=>new Promise((res,rej)=>{const t=db.transaction('files','readwrite').objectStore('files').put(v,k);t.onsuccess=()=>res();t.onerror=()=>rej(t.error)}),
+  del:k=>new Promise(res=>{const t=db.transaction('files','readwrite').objectStore('files').delete(k);t.onsuccess=()=>res()})};
+const save=()=>localStorage.setItem('books',JSON.stringify(books));
+const fmt=s=>{if(!isFinite(s))return'0:00';s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
+  return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')};
+const clean=n=>n.replace(/\.[^.]+$/,'').replace(/[_-]+/g,' ').trim();
+
+$('files').onchange=async e=>{
+  const files=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  if(!files.length)return;
+  const title=prompt('Título del audiolibro', clean(files[0].name))||clean(files[0].name);
+  const book={id:Date.now()+'',title,chapters:[]};
+  for(const f of files){const id=book.id+'-'+Math.random().toString(36).slice(2,8);
+    await idb.put(id,f); book.chapters.push({id,name:clean(f.name),pos:0,dur:0,done:false});}
+  books.unshift(book); save(); render(); e.target.value='';
+};
+
+function render(){
+  const lib=$('library');
+  if(!books.length){lib.innerHTML='<div class="empty">Todavía no hay audiolibros.<br>Sube el primero con el botón de arriba.</div>';return}
+  lib.innerHTML=books.map(b=>`<div class="book">
+    <h2>${b.title}</h2><div class="meta">${b.chapters.length} capítulo${b.chapters.length>1?'s':''} · ${b.chapters.filter(c=>c.done).length} terminado${b.chapters.filter(c=>c.done).length===1?'':'s'}</div>
+    ${b.chapters.map(c=>`<div class="chapter ${current&&current.chapterId===c.id?'active':''}" data-book="${b.id}" data-ch="${c.id}">
+      <div class="t"><div class="name">${c.done?'✓ ':''}${c.name}</div>
+      <div class="prog">${c.pos>5&&!c.done?'Vas por '+fmt(c.pos)+(c.dur?' de '+fmt(c.dur):''):c.dur?fmt(c.dur):''}</div>
+      ${c.dur?`<div class="bar"><i style="width:${Math.min(100,c.pos/c.dur*100)}%"></i></div>`:''}</div>
+      <button class="del" data-del="${b.id}|${c.id}" title="Borrar capítulo">✕</button></div>`).join('')}
+  </div>`).join('');
+  lib.querySelectorAll('.chapter').forEach(el=>el.onclick=e=>{
+    if(e.target.dataset.del)return; playChapter(el.dataset.book,el.dataset.ch)});
+  lib.querySelectorAll('[data-del]').forEach(el=>el.onclick=async()=>{
+    const[bid,cid]=el.dataset.del.split('|'); const b=books.find(x=>x.id===bid);
+    if(!confirm('¿Borrar este capítulo?'))return;
+    b.chapters=b.chapters.filter(c=>c.id!==cid); await idb.del(cid);
+    if(!b.chapters.length)books=books.filter(x=>x.id!==bid);
+    save(); render();});
+}
+
+async function playChapter(bookId,chapterId){
+  const book=books.find(b=>b.id===bookId), ch=book.chapters.find(c=>c.id===chapterId);
+  const blob=await idb.get(chapterId);
+  if(!blob){alert('No encuentro el archivo de este capítulo en este dispositivo.');return}
+  current={bookId,chapterId};
+  audio.src=URL.createObjectURL(blob);
+  audio.playbackRate=parseFloat($('speed').value);
+  $('player').style.display='block';
+  $('pTitle').textContent=book.title+' · '+ch.name;
+  audio.onloadedmetadata=()=>{ch.dur=audio.duration; if(ch.pos>5&&ch.pos<audio.duration-5)audio.currentTime=ch.pos; save(); render()};
+  await audio.play().catch(()=>{});
+  if('mediaSession' in navigator){
+    navigator.mediaSession.metadata=new MediaMetadata({title:ch.name,artist:book.title,album:'Audiolibros'});
+    navigator.mediaSession.setActionHandler('play',()=>audio.play());
+    navigator.mediaSession.setActionHandler('pause',()=>audio.pause());
+    navigator.mediaSession.setActionHandler('seekbackward',()=>audio.currentTime=Math.max(0,audio.currentTime-15));
+    navigator.mediaSession.setActionHandler('seekforward',()=>audio.currentTime+=15);
+    navigator.mediaSession.setActionHandler('nexttrack',()=>nextChapter());
+    navigator.mediaSession.setActionHandler('previoustrack',()=>prevChapter());
+  }
+  render();
+}
+function chapter(){if(!current)return null;const b=books.find(x=>x.id===current.bookId);
+  return b?{book:b,ch:b.chapters.find(c=>c.id===current.chapterId)}:null}
+function nextChapter(){const c=chapter();if(!c)return;const i=c.book.chapters.indexOf(c.ch);
+  if(i<c.book.chapters.length-1)playChapter(c.book.id,c.book.chapters[i+1].id)}
+function prevChapter(){const c=chapter();if(!c)return;const i=c.book.chapters.indexOf(c.ch);
+  if(i>0)playChapter(c.book.id,c.book.chapters[i-1].id)}
+
+$('play').onclick=()=>audio.paused?audio.play():audio.pause();
+$('back').onclick=()=>audio.currentTime=Math.max(0,audio.currentTime-15);
+$('fwd').onclick=()=>audio.currentTime+=15;
+$('seek').oninput=e=>{if(audio.duration)audio.currentTime=audio.duration*e.target.value/1000};
+audio.onplay=()=>$('play').textContent='⏸';
+audio.onpause=()=>{$('play').textContent='▶'; persist()};
+audio.ontimeupdate=()=>{if(!audio.duration)return;
+  $('seek').value=audio.currentTime/audio.duration*1000;
+  $('tCur').textContent=fmt(audio.currentTime); $('tDur').textContent=fmt(audio.duration);
+  if(Math.floor(audio.currentTime)%5===0)persist()};
+audio.onended=()=>{const c=chapter();if(c){c.ch.done=true;c.ch.pos=0;save()} nextChapter(); render()};
+function persist(){const c=chapter();if(c&&audio.currentTime>0){c.ch.pos=audio.currentTime;c.ch.dur=audio.duration||c.ch.dur;save()}}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)persist()});
+
+openDB().then(d=>{db=d;render()});
+</script>
+</body>
+</html>
